@@ -259,9 +259,9 @@ namespace QYSwitcher.Services
 
             if (Interlocked.CompareExchange(ref _converting, 1, 0) != 0) return;
 
-            int processId = ForegroundApp.GetProcessId(hwnd);
             try
             {
+                int processId = ForegroundApp.GetProcessId(hwnd);
                 // UI Automation must not run on this thread: a slow provider call would block the low-level
                 // hooks and freeze keyboard input in every application. The conversion runs on a worker
                 // instead and reports tracker changes back through _postToUi.

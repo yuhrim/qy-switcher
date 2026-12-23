@@ -29,6 +29,7 @@ namespace QYSwitcher.Services
             AutomationElement focused = null;
             ValuePattern valuePattern = null;
             TextPattern textPattern = null;
+            string key;
             try
             {
                 focused = FindFocusedField(foregroundHwnd, processId);
@@ -38,6 +39,8 @@ namespace QYSwitcher.Services
                 // Backspace and retyping keys would act on a field the user cannot read or edit.
                 AutomationElement.AutomationElementInformation info = focused.Current;
                 if (info.IsPassword || !info.IsEnabled) return true;
+
+                key = ControlKey(focused, foregroundHwnd);
 
                 object pattern;
                 if (focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern))
@@ -75,25 +78,28 @@ namespace QYSwitcher.Services
 
                 if (value.Length > MaxTextLength) return false;
 
-                if (NativeMethods.GetForegroundWindow() != foregroundHwnd) return false;
-
-                ConversionResult converted = WholeTextConverter.Convert(foregroundHwnd, value);
+                ConversionResult converted = WholeTextConverter.Convert(key, value);
                 if (!converted.Changed)
                 {
-                    WholeTextConverter.Forget(foregroundHwnd);
+                    WholeTextConverter.Forget(key, value);
                     return true;
                 }
 
+                // Re-check right before writing: the user may have typed or moved focus while the provider
+                // answered. Handling stops here (no key fallback) rather than overwrite the newer text.
                 try
                 {
+                    if (NativeMethods.GetForegroundWindow() != foregroundHwnd) return true;
+                    if (!focused.Equals(AutomationElement.FocusedElement)) return true;
+                    if (!string.Equals(valuePattern.Current.Value ?? string.Empty, value, StringComparison.Ordinal)) return true;
                     valuePattern.SetValue(converted.Text);
                 }
                 catch (Exception)
                 {
-                    return false;
+                    return true;
                 }
 
-                WholeTextConverter.Remember(foregroundHwnd, value, converted);
+                WholeTextConverter.Remember(key, value, converted);
                 language = converted.Language;
                 return true;
             }
@@ -112,16 +118,25 @@ namespace QYSwitcher.Services
 
             if (text.Length > MaxTextLength) return false;
 
-            ConversionResult textResult = WholeTextConverter.Convert(foregroundHwnd, text);
+            ConversionResult textResult = WholeTextConverter.Convert(key, text);
             if (!textResult.Changed)
             {
-                WholeTextConverter.Forget(foregroundHwnd);
+                WholeTextConverter.Forget(key, text);
                 return true;
             }
 
             // Keys go to whatever has keyboard focus: if the user switched windows or fields while the
             // provider was answering, do not type anywhere.
-            if (NativeMethods.GetForegroundWindow() != foregroundHwnd) return false;
+            try
+            {
+                if (NativeMethods.GetForegroundWindow() != foregroundHwnd) return true;
+                if (!focused.Equals(AutomationElement.FocusedElement)) return true;
+                if (!string.Equals(range.GetText(MaxTextLength + 1), text, StringComparison.Ordinal)) return true;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
 
             // The control has no writable value, so select its whole text and type over the selection.
             try
@@ -142,9 +157,37 @@ namespace QYSwitcher.Services
                 return false;
             }
 
-            WholeTextConverter.Remember(foregroundHwnd, text, textResult);
+            WholeTextConverter.Remember(key, text, textResult);
             language = textResult.Language;
             return true;
+        }
+
+        /// <summary>
+        /// Identity of the focused control for the toggle memory: its runtime id (per control, not per window,
+        /// so two fields of one window keep separate records), or its native handle when there is no runtime id.
+        /// </summary>
+        private static string ControlKey(AutomationElement focused, IntPtr foregroundHwnd)
+        {
+            try
+            {
+                int[] runtimeId = focused.GetRuntimeId();
+                if (runtimeId != null && runtimeId.Length > 0)
+                    return "uia:" + focused.Current.ProcessId + ":" + string.Join(".", runtimeId);
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                int nativeWindow = focused.Current.NativeWindowHandle;
+                if (nativeWindow != 0) return "uia:hwnd:" + nativeWindow;
+            }
+            catch (Exception)
+            {
+            }
+
+            return "uia:fg:" + foregroundHwnd.ToInt64();
         }
 
         /// <summary>The focused element, only when it is an editable text field of the foreground window.</summary>

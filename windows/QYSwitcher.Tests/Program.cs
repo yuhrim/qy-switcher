@@ -243,40 +243,56 @@ namespace QYSwitcher.Tests
 
         private static void WholeTextTests()
         {
-            IntPtr hwnd = new IntPtr(0x1234);
-            IntPtr other = new IntPtr(0x5678);
-            WholeTextConverter.Forget(hwnd);
-            WholeTextConverter.Forget(other);
+            string fieldA = "uia:1:A";
+            string fieldB = "uia:1:B";
 
-            ConversionResult first = WholeTextConverter.Convert(hwnd, "ghbdtn vbh");
+            ConversionResult first = WholeTextConverter.Convert(fieldA, "ghbdtn vbh");
             Check("whole text converted", first.Changed && first.Language == TargetLanguage.Russian && first.Text == "привет мир", first.Text);
-            WholeTextConverter.Remember(hwnd, "ghbdtn vbh", first);
+            WholeTextConverter.Remember(fieldA, "ghbdtn vbh", first);
 
-            ConversionResult second = WholeTextConverter.Convert(hwnd, "привет мир");
+            ConversionResult second = WholeTextConverter.Convert(fieldA, "привет мир");
             Check("second press restores original", second.Changed && second.Language == TargetLanguage.English && second.Text == "ghbdtn vbh", second.Text);
-            WholeTextConverter.Remember(hwnd, "привет мир", second);
+            WholeTextConverter.Remember(fieldA, "привет мир", second);
 
-            ConversionResult third = WholeTextConverter.Convert(hwnd, "ghbdtn vbh");
+            ConversionResult third = WholeTextConverter.Convert(fieldA, "ghbdtn vbh");
             Check("third press converts again", third.Changed && third.Text == "привет мир" && third.Language == TargetLanguage.Russian, third.Text);
 
             // Majority-based conversion alone would not give the original back for mixed text; the remembered
             // replacement does.
-            ConversionResult mixed = WholeTextConverter.Convert(hwnd, "hello привет");
+            WholeTextConverter.Forget(fieldA, "ghbdtn vbh");
+            ConversionResult mixed = WholeTextConverter.Convert(fieldA, "hello привет");
             Check("mixed text converts", mixed.Changed && mixed.Text == "hello ghbdtn" && mixed.Language == TargetLanguage.English, mixed.Text);
-            WholeTextConverter.Remember(hwnd, "hello привет", mixed);
-            ConversionResult mixedBack = WholeTextConverter.Convert(hwnd, mixed.Text);
+            WholeTextConverter.Remember(fieldA, "hello привет", mixed);
+            ConversionResult mixedBack = WholeTextConverter.Convert(fieldA, mixed.Text);
             Check("mixed text restored exactly", mixedBack.Changed && mixedBack.Text == "hello привет" && mixedBack.Language == TargetLanguage.Russian, mixedBack.Text);
 
-            ConversionResult otherWindow = WholeTextConverter.Convert(other, mixed.Text);
-            Check("other window is not reverted", otherWindow.Changed && otherWindow.Text == "руддщ привет" && otherWindow.Language == TargetLanguage.Russian, otherWindow.Text);
+            // Another field of the same window neither sees nor erases this record.
+            ConversionResult fieldB1 = WholeTextConverter.Convert(fieldB, "12345");
+            Check("other field digits unchanged", !fieldB1.Changed && fieldB1.Language == TargetLanguage.None);
+            WholeTextConverter.Forget(fieldB, "12345");
+            ConversionResult fieldB2 = WholeTextConverter.Convert(fieldB, "hello ghbdtn");
+            Check("other field is not reverted", fieldB2.Changed && fieldB2.Text == "руддщ привет" && fieldB2.Language == TargetLanguage.Russian, fieldB2.Text);
+            WholeTextConverter.Remember(fieldB, "hello ghbdtn", fieldB2);
+            ConversionResult stillThere = WholeTextConverter.Convert(fieldA, mixed.Text);
+            Check("other field does not evict the record", stillThere.Text == "hello привет" && stillThere.Language == TargetLanguage.Russian, stillThere.Text);
 
-            WholeTextConverter.Remember(hwnd, "hello привет", mixed);
-            WholeTextConverter.Forget(hwnd);
-            ConversionResult forgotten = WholeTextConverter.Convert(hwnd, mixed.Text);
-            Check("forget drops remembered text", forgotten.Text == "руддщ привет", forgotten.Text);
+            // A record of another window survives conversions elsewhere (bounded cache, not one slot).
+            for (int i = 0; i < 3; i++)
+            {
+                string other = "edit:" + (100 + i);
+                ConversionResult r = WholeTextConverter.Convert(other, "ghbdtn");
+                WholeTextConverter.Remember(other, "ghbdtn", r);
+            }
+            ConversionResult kept = WholeTextConverter.Convert(fieldA, mixed.Text);
+            Check("other windows do not evict the record", kept.Text == "hello привет" && kept.Language == TargetLanguage.Russian, kept.Text);
 
-            ConversionResult digits = WholeTextConverter.Convert(other, "12345");
-            Check("digits are not changed", !digits.Changed && digits.Language == TargetLanguage.None);
+            // Forget drops the record only when the field's text is no longer the remembered replacement.
+            WholeTextConverter.Forget(fieldA, mixed.Text);
+            ConversionResult kept2 = WholeTextConverter.Convert(fieldA, mixed.Text);
+            Check("forget keeps matching text", kept2.Text == "hello привет", kept2.Text);
+            WholeTextConverter.Forget(fieldA, "hello ghbdtn!");
+            ConversionResult forgotten = WholeTextConverter.Convert(fieldA, mixed.Text);
+            Check("forget drops replaced text", forgotten.Text == "руддщ привет", forgotten.Text);
         }
 
         private static void SettingsTests()

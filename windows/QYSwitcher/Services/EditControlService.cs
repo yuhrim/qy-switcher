@@ -36,33 +36,48 @@ namespace QYSwitcher.Services
             long style = NativeMethods.GetWindowLongPtr(edit, NativeMethods.GWL_STYLE).ToInt64();
             if ((style & NativeMethods.ES_PASSWORD) != 0 || (style & NativeMethods.ES_READONLY) != 0) return true;
 
+            string text = ReadText(edit);
+            if (text == null) return false;
+
             IntPtr ignored;
-            IntPtr returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_GETTEXTLENGTH, IntPtr.Zero,
-                IntPtr.Zero, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
-            if (returned == IntPtr.Zero) return false;
-            int length = ignored.ToInt32();
-            if (length < 0 || length > MaxTextLength) return false;
-
-            var buffer = new StringBuilder(length + 2);
-            returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_GETTEXT, new IntPtr(length + 1),
-                buffer, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
-            if (returned == IntPtr.Zero) return false;
-
-            string text = buffer.ToString();
-            ConversionResult converted = WholeTextConverter.Convert(foregroundHwnd, text);
+            IntPtr returned;
+            string key = "edit:" + edit.ToInt64();
+            ConversionResult converted = WholeTextConverter.Convert(key, text);
             if (!converted.Changed)
             {
-                WholeTextConverter.Forget(foregroundHwnd);
+                WholeTextConverter.Forget(key, text);
                 return true;
             }
+
+            // The user may have typed or switched fields while the messages above were in flight: write only
+            // into the same edit of the same foreground window, and only if its text is still what was converted.
+            if (NativeMethods.GetForegroundWindow() != foregroundHwnd || FindFocusedEdit(foregroundHwnd) != edit) return false;
+            if (!string.Equals(ReadText(edit), text, StringComparison.Ordinal)) return false;
 
             returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_SETTEXT, IntPtr.Zero,
                 converted.Text, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
             if (returned == IntPtr.Zero) return false;
 
-            WholeTextConverter.Remember(foregroundHwnd, text, converted);
+            WholeTextConverter.Remember(key, text, converted);
             language = converted.Language;
             return true;
+        }
+
+        /// <summary>The edit's text, or null when it did not answer or is too long.</summary>
+        private static string ReadText(IntPtr edit)
+        {
+            IntPtr ignored;
+            IntPtr returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_GETTEXTLENGTH, IntPtr.Zero,
+                IntPtr.Zero, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
+            if (returned == IntPtr.Zero) return null;
+            int length = ignored.ToInt32();
+            if (length < 0 || length > MaxTextLength) return null;
+
+            var buffer = new StringBuilder(length + 2);
+            returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_GETTEXT, new IntPtr(length + 1),
+                buffer, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
+            if (returned == IntPtr.Zero) return null;
+            return buffer.ToString();
         }
 
         private static IntPtr FindFocusedEdit(IntPtr foregroundHwnd)
