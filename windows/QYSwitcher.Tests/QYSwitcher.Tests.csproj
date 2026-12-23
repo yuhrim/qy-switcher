@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>QYSwitcher.Tests</AssemblyName>
+    <RootNamespace>QYSwitcher.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\QYSwitcher\Core\LayoutConverter.cs" Link="Core\LayoutConverter.cs" />
+    <Compile Include="..\QYSwitcher\Core\Hotkey.cs" Link="Core\Hotkey.cs" />
+    <Compile Include="..\QYSwitcher\Core\TextTracker.cs" Link="Core\TextTracker.cs" />
+    <Compile Include="..\QYSwitcher\Core\Settings.cs" Link="Core\Settings.cs" />
+    <Compile Include="..\QYSwitcher\Core\ModifierKeys.cs" Link="Core\ModifierKeys.cs" />
+  </ItemGroup>
+
+</Project>
