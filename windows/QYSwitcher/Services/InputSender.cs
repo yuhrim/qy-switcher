@@ -20,6 +20,24 @@ namespace QYSwitcher.Services
             Send(inputs);
         }
 
+        /// <summary>
+        /// Runs <paramref name="action"/> with the physically held modifiers (typically Ctrl of the hotkey)
+        /// released, so the injected keys are not read as shortcuts such as Ctrl+Backspace, then presses them back.
+        /// </summary>
+        public static void WithModifiersLifted(Action action)
+        {
+            var held = ModifierKeys.Held(vk => (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0);
+            SendModifierStates(held, true);
+            try
+            {
+                action();
+            }
+            finally
+            {
+                SendModifierStates(held, false);
+            }
+        }
+
         /// <summary>Injects a release (keyUp) or a press of the given modifiers, with their real scan codes.</summary>
         public static void SendModifierStates(IList<ModifierKey> keys, bool keyUp)
         {

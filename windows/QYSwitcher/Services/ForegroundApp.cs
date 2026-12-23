@@ -31,6 +31,15 @@ namespace QYSwitcher.Services
                 NativeMethods.CloseHandle(process);
             }
         }
+
+        /// <summary>Process id owning the window, or 0 when unknown.</summary>
+        public static int GetProcessId(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return 0;
+            uint processId;
+            NativeMethods.GetWindowThreadProcessId(hwnd, out processId);
+            return (int)processId;
+        }
     }
 
     internal static class LayoutService

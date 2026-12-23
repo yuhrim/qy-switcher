@@ -16,6 +16,8 @@ namespace QYSwitcher.Tests
             ConverterTests();
             HotkeyTests();
             TextTrackerTests();
+            RestoreTests();
+            WholeTextTests();
             SettingsTests();
             ModifierKeysTests();
 
@@ -184,6 +186,97 @@ namespace QYSwitcher.Tests
             tracker = new TextTracker();
             TypeWord(tracker, "ghbdtn ");
             Check("tracked sentence converts", tracker.TryGetTarget(out w, out t) && LayoutConverter.Convert(w).Text + t == "привет ");
+        }
+
+        private static void RestoreTests()
+        {
+            string w, t;
+            var tracker = new TextTracker();
+            Check("fresh tracker is empty", tracker.IsEmpty);
+            TypeWord(tracker, "abc");
+            Check("typed letters are not empty", !tracker.IsEmpty);
+            tracker.Reset();
+            Check("reset makes empty", tracker.IsEmpty);
+
+            tracker.RestoreTyped(null);
+            Check("null restore keeps empty", tracker.IsEmpty);
+
+            tracker.RestoreTyped("привет");
+            ExpectTarget("restored word", tracker, "привет", "");
+
+            tracker.Reset();
+            tracker.RestoreTyped("привет ");
+            ExpectTarget("restored word with trailing space", tracker, "привет", " ");
+            tracker.Reset();
+            tracker.RestoreTyped("привет мир ");
+            ExpectTarget("restored text ends with last word", tracker, "мир", " ");
+            tracker.Reset();
+            tracker.RestoreTyped("a\tb");
+            Check("untracked character leaves tracker empty", tracker.IsEmpty);
+            tracker.Reset();
+            tracker.RestoreTyped("Привет, мир!");
+            ExpectTarget("restored punctuation ok", tracker, "мир", "!");
+
+            // Fallback toggle: the last typed word is replaced and the tracker restores the inserted text,
+            // so the second hotkey press converts it back.
+            tracker = new TextTracker();
+            TypeWord(tracker, "ghbdtn");
+            tracker.OnSeparator(' ');
+            ExpectTarget("before first press", tracker, "ghbdtn", " ");
+            ConversionResult first = LayoutConverter.Convert("ghbdtn");
+            Eq("first press to russian", "привет", first.Text);
+            tracker.Reset();
+            tracker.RestoreTyped(first.Text + " ");
+            ExpectTarget("tracker after replace", tracker, "привет", " ");
+            bool ok = tracker.TryGetTarget(out w, out t);
+            ConversionResult second = LayoutConverter.Convert(w);
+            Check("second press changes back", ok && second.Changed && second.Text == "ghbdtn" && second.Language == TargetLanguage.English);
+
+            // Whole field: every word is converted, and converting the result again restores the original.
+            ConversionResult all = LayoutConverter.Convert("ghbdtn vbh!");
+            Check("whole text to russian", all.Changed && all.Language == TargetLanguage.Russian && all.Text == "привет мир!", all.Text);
+            ConversionResult back = LayoutConverter.Convert(all.Text);
+            Check("whole text back to english", back.Changed && back.Language == TargetLanguage.English && back.Text == "ghbdtn vbh!", back.Text);
+            ConversionResult digits = LayoutConverter.Convert("12345");
+            Check("digits are not convertible", !digits.Changed && digits.Language == TargetLanguage.None);
+        }
+
+        private static void WholeTextTests()
+        {
+            IntPtr hwnd = new IntPtr(0x1234);
+            IntPtr other = new IntPtr(0x5678);
+            WholeTextConverter.Forget(hwnd);
+            WholeTextConverter.Forget(other);
+
+            ConversionResult first = WholeTextConverter.Convert(hwnd, "ghbdtn vbh");
+            Check("whole text converted", first.Changed && first.Language == TargetLanguage.Russian && first.Text == "привет мир", first.Text);
+            WholeTextConverter.Remember(hwnd, "ghbdtn vbh", first);
+
+            ConversionResult second = WholeTextConverter.Convert(hwnd, "привет мир");
+            Check("second press restores original", second.Changed && second.Language == TargetLanguage.English && second.Text == "ghbdtn vbh", second.Text);
+            WholeTextConverter.Remember(hwnd, "привет мир", second);
+
+            ConversionResult third = WholeTextConverter.Convert(hwnd, "ghbdtn vbh");
+            Check("third press converts again", third.Changed && third.Text == "привет мир" && third.Language == TargetLanguage.Russian, third.Text);
+
+            // Majority-based conversion alone would not give the original back for mixed text; the remembered
+            // replacement does.
+            ConversionResult mixed = WholeTextConverter.Convert(hwnd, "hello привет");
+            Check("mixed text converts", mixed.Changed && mixed.Text == "hello ghbdtn" && mixed.Language == TargetLanguage.English, mixed.Text);
+            WholeTextConverter.Remember(hwnd, "hello привет", mixed);
+            ConversionResult mixedBack = WholeTextConverter.Convert(hwnd, mixed.Text);
+            Check("mixed text restored exactly", mixedBack.Changed && mixedBack.Text == "hello привет" && mixedBack.Language == TargetLanguage.Russian, mixedBack.Text);
+
+            ConversionResult otherWindow = WholeTextConverter.Convert(other, mixed.Text);
+            Check("other window is not reverted", otherWindow.Changed && otherWindow.Text == "руддщ привет" && otherWindow.Language == TargetLanguage.Russian, otherWindow.Text);
+
+            WholeTextConverter.Remember(hwnd, "hello привет", mixed);
+            WholeTextConverter.Forget(hwnd);
+            ConversionResult forgotten = WholeTextConverter.Convert(hwnd, mixed.Text);
+            Check("forget drops remembered text", forgotten.Text == "руддщ привет", forgotten.Text);
+
+            ConversionResult digits = WholeTextConverter.Convert(other, "12345");
+            Check("digits are not changed", !digits.Changed && digits.Language == TargetLanguage.None);
         }
 
         private static void SettingsTests()

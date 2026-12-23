@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using QYSwitcher.Core;
 
 namespace QYSwitcher.Services
@@ -24,7 +25,10 @@ namespace QYSwitcher.Services
         private int _suppressedKeyUp;
         private IntPtr _foregroundHwnd;
         private string _foregroundExe = string.Empty;
-        private bool _disposed;
+        private volatile bool _disposed;
+        // 1 while a conversion worker runs: a second hotkey press during that time is ignored, so two workers
+        // never write the same field at once (which would break the toggle and interleave injected keys).
+        private int _converting;
 
         public KeyboardHookService(Func<Settings> settings, Action<Action> postToUi, string ownExeName)
         {
@@ -250,33 +254,98 @@ namespace QYSwitcher.Services
 
             string word;
             string trailing;
-            bool hasTarget = _tracker.TryGetTarget(out word, out trailing);
+            bool hasWord = _tracker.TryGetTarget(out word, out trailing);
             _tracker.Reset();
-            if (!hasTarget) return;
 
+            if (Interlocked.CompareExchange(ref _converting, 1, 0) != 0) return;
+
+            int processId = ForegroundApp.GetProcessId(hwnd);
+            try
+            {
+                // UI Automation must not run on this thread: a slow provider call would block the low-level
+                // hooks and freeze keyboard input in every application. The conversion runs on a worker
+                // instead and reports tracker changes back through _postToUi.
+                var worker = new Thread(() => RunConversion(hwnd, processId, hasWord ? word : null, trailing ?? string.Empty));
+                worker.IsBackground = true;
+                worker.SetApartmentState(ApartmentState.MTA);
+                worker.Start();
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _converting, 0);
+            }
+        }
+
+        private void RunConversion(IntPtr hwnd, int processId, string word, string trailing)
+        {
+            try
+            {
+                if (_disposed) return;
+
+                // Whole field first: the user expects the text of the field converted, not just the last word.
+                // A plain Win32 Edit answers WM_GETTEXT/WM_SETTEXT directly; other fields (browser inputs,
+                // address bars, custom controls) go through UI Automation.
+                TargetLanguage language;
+                bool handled = EditControlService.TryConvert(hwnd, out language) ||
+                               FieldTextService.TryConvert(hwnd, processId, out language);
+                if (handled)
+                {
+                    LayoutService.SwitchTo(language, hwnd);
+                    return;
+                }
+
+                if (word != null) ConvertLastWord(hwnd, word, trailing);
+            }
+            catch (Exception)
+            {
+                // A background thread must never take the whole application down.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _converting, 0);
+            }
+        }
+
+        private void ConvertLastWord(IntPtr hwnd, string word, string trailing)
+        {
+            if (_disposed) return;
             ConversionResult result = LayoutConverter.Convert(word);
             if (!result.Changed) return;
 
+            // Backspace goes to whatever has keyboard focus: do not type if the user switched windows while
+            // the whole-field attempt was running.
+            if (NativeMethods.GetForegroundWindow() != hwnd) return;
+
+            string replaced = result.Text + trailing;
             try
             {
-                // The user is still holding the hotkey modifiers (Ctrl for Ctrl+Space); release them for the
-                // duration of the edit so Backspace is a plain Backspace and not Ctrl+Backspace (delete word).
-                var held = ModifierKeys.Held(vk => IsDown(vk));
-                InputSender.SendModifierStates(held, true);
-                try
+                InputSender.WithModifiersLifted(() =>
                 {
+                    // The user may still hold the hotkey modifiers: without lifting them Backspace would be
+                    // read as Ctrl+Backspace (delete word).
                     InputSender.SendBackspaces(word.Length + trailing.Length);
-                    InputSender.SendUnicodeText(result.Text + trailing);
-                }
-                finally
-                {
-                    InputSender.SendModifierStates(held, false);
-                }
-                LayoutService.SwitchTo(result.Language, hwnd);
+                    InputSender.SendUnicodeText(replaced);
+                });
             }
             catch (InvalidOperationException)
             {
                 // SendInput was refused (for example the target runs elevated); leave the text untouched.
+                return;
+            }
+
+            LayoutService.SwitchTo(result.Language, hwnd);
+
+            // Reload the tracker with the inserted text so that pressing the hotkey again converts it back.
+            try
+            {
+                _postToUi(() =>
+                {
+                    if (!_disposed && _tracker.IsEmpty) _tracker.RestoreTyped(replaced);
+                });
+            }
+            catch
+            {
+                // UI is shutting down.
             }
         }
 

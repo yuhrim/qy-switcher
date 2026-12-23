@@ -16,11 +16,42 @@ namespace QYSwitcher.Core
         private readonly StringBuilder _separators = new StringBuilder();
         private string _completedWord;
 
+        public bool IsEmpty
+        {
+            get { return _word.Length == 0 && _separators.Length == 0 && _completedWord == null; }
+        }
+
         public void Reset()
         {
             _word.Clear();
             _separators.Clear();
             _completedWord = null;
+        }
+
+        /// <summary>
+        /// Rebuilds the state as if <paramref name="text"/> had just been typed, so that pressing the hotkey
+        /// again converts the text that replaced the last word back. Text with a character that is not
+        /// tracked (tab, newline, control character) leaves the tracker empty, as typing it would.
+        /// </summary>
+        public void RestoreTyped(string text)
+        {
+            if (text == null) return;
+            foreach (char c in text)
+            {
+                if (LayoutConverter.IsWordLetter(c))
+                {
+                    OnLetter(c);
+                }
+                else if (c == ' ' || char.IsPunctuation(c) || char.IsSymbol(c))
+                {
+                    OnSeparator(c);
+                }
+                else
+                {
+                    Reset();
+                    return;
+                }
+            }
         }
 
         public void OnLetter(char c)
