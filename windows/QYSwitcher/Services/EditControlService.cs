@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using QYSwitcher.Core;
 
 namespace QYSwitcher.Services
@@ -15,15 +16,18 @@ namespace QYSwitcher.Services
     {
         public const int MaxTextLength = 4000;
         private const uint TimeoutMs = 500;
+        private const int RestoreAttempts = 6;
+        private const int RestoreDelayMs = 40;
 
         /// <summary>
         /// Returns true when the focused window of the foreground window's thread is a writable plain Edit
         /// control, including "nothing to convert". Returns false when it is any other control, or the control
         /// did not answer.
         /// </summary>
-        public static bool TryConvert(IntPtr foregroundHwnd, out TargetLanguage language)
+        public static bool TryConvert(IntPtr foregroundHwnd, out TargetLanguage language, out Action restore)
         {
             language = TargetLanguage.None;
+            restore = null;
             IntPtr edit = FindFocusedEdit(foregroundHwnd);
             if (edit == IntPtr.Zero) return false;
 
@@ -55,36 +59,50 @@ namespace QYSwitcher.Services
             if (!string.Equals(ReadText(edit), text, StringComparison.Ordinal)) return false;
 
             // WM_SETTEXT drops the caret to the start of the text: read the selection first and put it back
-            // afterwards, so the cursor stays where the user left it.
-            int selStart;
-            int selEnd;
-            ReadSelection(edit, out selStart, out selEnd);
+            // afterwards, so the cursor stays where the user left it. The restore runs after the keyboard
+            // layout switch (the caller invokes it there), because changing the layout can reset the caret
+            // in some applications; it re-checks the field and retries until the selection sticks.
+            CaretRange? selection = ReadSelection(edit);
+            if (!selection.HasValue) selection = new CaretRange(0, 0);
 
             returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_SETTEXT, IntPtr.Zero,
                 converted.Text, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
             if (returned == IntPtr.Zero) return false;
 
-            CaretRange caret = CaretRange.Clamp(selStart, selEnd, converted.Text.Length);
-            NativeMethods.SendMessageTimeout(edit, NativeMethods.EM_SETSEL, new IntPtr(caret.Start),
-                new IntPtr(caret.End), NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
+            CaretRange caret = CaretRange.Clamp(selection.Value.Start, selection.Value.End, converted.Text.Length);
+            string newText = converted.Text;
+            IntPtr target = edit;
+            restore = () => CaretRestoreLoop.Run(caret,
+                () => ReadSelection(target),
+                range => SetSelection(target, range),
+                () => NativeMethods.GetForegroundWindow() == foregroundHwnd &&
+                      FindFocusedEdit(foregroundHwnd) == target &&
+                      string.Equals(ReadText(target), newText, StringComparison.Ordinal),
+                RestoreAttempts, RestoreDelayMs, Thread.Sleep);
 
             WholeTextConverter.Remember(key, text, converted);
             language = converted.Language;
             return true;
         }
 
-        /// <summary>Selection offsets of the edit; both stay 0 when the control did not answer.</summary>
-        private static void ReadSelection(IntPtr edit, out int start, out int end)
+        /// <summary>Selection offsets of the edit; null when the control did not answer.</summary>
+        private static CaretRange? ReadSelection(IntPtr edit)
         {
-            start = 0;
-            end = 0;
             IntPtr result;
             if (NativeMethods.SendMessageTimeout(edit, NativeMethods.EM_GETSEL, IntPtr.Zero, IntPtr.Zero,
-                    NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out result) == IntPtr.Zero) return;
+                    NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out result) == IntPtr.Zero) return null;
             // lResult packs the start offset in the low word and the end offset in the high word.
             long packed = result.ToInt64();
-            start = (int)(packed & 0xFFFF);
-            end = (int)((packed >> 16) & 0xFFFF);
+            int start = (int)(packed & 0xFFFF);
+            int end = (int)((packed >> 16) & 0xFFFF);
+            return CaretRange.Normalize(new CaretRange(start, end));
+        }
+
+        private static void SetSelection(IntPtr edit, CaretRange range)
+        {
+            IntPtr ignored;
+            NativeMethods.SendMessageTimeout(edit, NativeMethods.EM_SETSEL, new IntPtr(range.Start),
+                new IntPtr(range.End), NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
         }
 
         /// <summary>The edit's text, or null when it did not answer or is too long.</summary>

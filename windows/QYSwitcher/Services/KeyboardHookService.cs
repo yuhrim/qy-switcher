@@ -286,11 +286,15 @@ namespace QYSwitcher.Services
                 // A plain Win32 Edit answers WM_GETTEXT/WM_SETTEXT directly; other fields (browser inputs,
                 // address bars, custom controls) go through UI Automation.
                 TargetLanguage language;
-                bool handled = EditControlService.TryConvert(hwnd, out language) ||
-                               FieldTextService.TryConvert(hwnd, processId, out language);
+                Action restore;
+                bool handled = EditControlService.TryConvert(hwnd, out language, out restore) ||
+                               FieldTextService.TryConvert(hwnd, processId, out language, out restore);
                 if (handled)
                 {
                     LayoutService.SwitchTo(language, hwnd);
+                    // Last step on purpose: some applications reset the caret when the input language
+                    // changes, so the selection is put back after the switch and checked until it sticks.
+                    if (restore != null) restore();
                     return;
                 }
 

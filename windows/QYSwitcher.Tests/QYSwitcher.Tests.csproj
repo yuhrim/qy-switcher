@@ -18,6 +18,7 @@
     <Compile Include="..\QYSwitcher\Core\ModifierKeys.cs" Link="Core\ModifierKeys.cs" />
     <Compile Include="..\QYSwitcher\Core\WholeTextConverter.cs" Link="Core\WholeTextConverter.cs" />
     <Compile Include="..\QYSwitcher\Core\CaretRange.cs" Link="Core\CaretRange.cs" />
+    <Compile Include="..\QYSwitcher\Core\CaretRestoreLoop.cs" Link="Core\CaretRestoreLoop.cs" />
   </ItemGroup>
 
 </Project>

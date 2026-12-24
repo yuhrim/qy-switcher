@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
 using QYSwitcher.Core;
@@ -15,6 +16,8 @@ namespace QYSwitcher.Services
     {
         /// <summary>Longer texts are left to the last-word conversion: retyping them would freeze the field.</summary>
         public const int MaxTextLength = 4000;
+        private const int RestoreAttempts = 6;
+        private const int RestoreDelayMs = 40;
 
         /// <summary>
         /// Reads the focused field's whole text and, when it converts, replaces it in place.
@@ -22,9 +25,10 @@ namespace QYSwitcher.Services
         /// fall back to last-word replacement. Returns false when the focused control is not a text field
         /// this service can read or write, or when UIA calls fail.
         /// </summary>
-        public static bool TryConvert(IntPtr foregroundHwnd, int processId, out TargetLanguage language)
+        public static bool TryConvert(IntPtr foregroundHwnd, int processId, out TargetLanguage language, out Action restore)
         {
             language = TargetLanguage.None;
+            restore = null;
 
             AutomationElement focused = null;
             ValuePattern valuePattern = null;
@@ -84,8 +88,7 @@ namespace QYSwitcher.Services
                 if (value.Length > MaxTextLength) return false;
 
                 // Setting a value usually moves the caret (browser inputs to the end): remember the selection.
-                CaretRange valueSelection = new CaretRange(0, 0);
-                bool hasValueSelection = caretPattern != null && TryReadSelection(caretPattern, out valueSelection);
+                CaretRange? valueSelection = caretPattern == null ? null : ReadSelection(caretPattern);
 
                 ConversionResult converted = WholeTextConverter.Convert(key, value);
                 if (!converted.Changed)
@@ -108,7 +111,19 @@ namespace QYSwitcher.Services
                     return true;
                 }
 
-                if (hasValueSelection) RestoreSelection(caretPattern, valueSelection, converted.Text.Length);
+                if (valueSelection.HasValue)
+                {
+                    TextPattern pattern = caretPattern;
+                    ValuePattern valueField = valuePattern;
+                    string newText = converted.Text;
+                    CaretRange target = valueSelection.Value;
+                    restore = () => CaretRestoreLoop.Run(target,
+                        () => ReadSelection(pattern),
+                        range => RestoreSelection(pattern, range, newText.Length),
+                        () => NativeMethods.GetForegroundWindow() == foregroundHwnd &&
+                              string.Equals(valueField.Current.Value ?? string.Empty, newText, StringComparison.Ordinal),
+                        RestoreAttempts, RestoreDelayMs, Thread.Sleep);
+                }
 
                 WholeTextConverter.Remember(key, value, converted);
                 language = converted.Language;
@@ -149,8 +164,7 @@ namespace QYSwitcher.Services
                 return true;
             }
 
-            CaretRange selection;
-            bool hasSelection = TryReadSelection(textPattern, out selection);
+            CaretRange? selection = ReadSelection(textPattern);
 
             // The control has no writable value, so select its whole text and type over the selection.
             try
@@ -171,45 +185,85 @@ namespace QYSwitcher.Services
                 return false;
             }
 
-            if (hasSelection) RestoreSelection(textPattern, selection, textResult.Text.Length);
+            if (selection.HasValue)
+            {
+                TextPattern pattern = textPattern;
+                string newText = textResult.Text;
+                CaretRange target = selection.Value;
+
+                // The typed characters reach the application asynchronously: give them time to land, or the
+                // restore would set the caret into the middle of the typing.
+                for (int i = 0; i < 10; i++)
+                {
+                    try
+                    {
+                        if (string.Equals(pattern.DocumentRange.GetText(newText.Length + 1), newText, StringComparison.Ordinal)) break;
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(20);
+                }
+
+                restore = () => CaretRestoreLoop.Run(target,
+                    () => ReadSelection(pattern),
+                    range => RestoreSelection(pattern, range, newText.Length),
+                    () => NativeMethods.GetForegroundWindow() == foregroundHwnd &&
+                          string.Equals(pattern.DocumentRange.GetText(newText.Length + 1), newText, StringComparison.Ordinal),
+                    RestoreAttempts, RestoreDelayMs, Thread.Sleep);
+            }
 
             WholeTextConverter.Remember(key, text, textResult);
             language = textResult.Language;
             return true;
         }
 
-        /// <summary>The current selection's offsets inside the document; false when the provider cannot tell.</summary>
-        private static bool TryReadSelection(TextPattern textPattern, out CaretRange selection)
+        /// <summary>
+        /// The current selection's offsets inside the document; null when the provider cannot tell.
+        /// The offsets come from the length of the text before each endpoint rather than from
+        /// CompareEndpoints, whose distance providers are not always required to report exactly.
+        /// </summary>
+        private static CaretRange? ReadSelection(TextPattern textPattern)
         {
-            selection = new CaretRange(0, 0);
             try
             {
                 TextPatternRange document = textPattern.DocumentRange;
                 TextPatternRange[] current = textPattern.GetSelection();
-                if (current == null || current.Length == 0) return false;
-                int start = current[0].CompareEndpoints(TextPatternRangeEndpoint.Start, document, TextPatternRangeEndpoint.Start);
-                int end = current[0].CompareEndpoints(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
-                selection = new CaretRange(start, end);
-                return true;
+                if (current == null || current.Length == 0) return null;
+                int start = OffsetIn(document, current[0], TextPatternRangeEndpoint.Start);
+                int end = OffsetIn(document, current[0], TextPatternRangeEndpoint.End);
+                return CaretRange.Normalize(new CaretRange(start, end));
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 
-        /// <summary>Puts the selection (caret) back at the same offsets of the replacement text.</summary>
+        private static int OffsetIn(TextPatternRange document, TextPatternRange point, TextPatternRangeEndpoint endpoint)
+        {
+            TextPatternRange prefix = document.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, point, endpoint);
+            return prefix.GetText(MaxTextLength + 1).Length;
+        }
+
+        /// <summary>
+        /// Puts the selection (caret) back at the same offsets of the replacement text. The range is grown
+        /// from the document start: moving an endpoint past the other one carries the other one along, which
+        /// gives a collapsed range at the caret, and keeps the range valid after every step.
+        /// </summary>
         private static void RestoreSelection(TextPattern textPattern, CaretRange selection, int textLength)
         {
             try
             {
                 CaretRange clamped = CaretRange.Clamp(selection.Start, selection.End, textLength);
                 TextPatternRange caret = textPattern.DocumentRange.Clone();
-                caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+                int documentLength = caret.GetText(MaxTextLength + 1).Length;
+                if (documentLength > clamped.End)
+                    caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, -(documentLength - clamped.End));
                 if (clamped.Start > 0)
                     caret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, clamped.Start);
-                if (clamped.End > clamped.Start)
-                    caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, clamped.End - clamped.Start);
                 caret.Select();
             }
             catch (Exception)

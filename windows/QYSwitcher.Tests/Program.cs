@@ -19,6 +19,7 @@ namespace QYSwitcher.Tests
             RestoreTests();
             WholeTextTests();
             CaretRangeTests();
+            CaretRestoreLoopTests();
             SettingsTests();
             ModifierKeysTests();
 
@@ -315,6 +316,51 @@ namespace QYSwitcher.Tests
 
             c = CaretRange.Clamp(3, 4, 0);
             Check("empty text clamps to zero", c.Start == 0 && c.End == 0, c.Start + ":" + c.End);
+
+            Check("reversed readback normalizes", CaretRange.Normalize(new CaretRange(8, 5)).SameAs(new CaretRange(5, 8)));
+            Check("caret differs from selection", !new CaretRange(5, 5).SameAs(new CaretRange(5, 8)));
+            Check("same caret matches", new CaretRange(7, 7).SameAs(new CaretRange(7, 7)));
+        }
+
+        private static void CaretRestoreLoopTests()
+        {
+            CaretRange target = new CaretRange(10, 10);
+
+            // The field is already where it should be: nothing is written.
+            int writes = 0;
+            int used = CaretRestoreLoop.Run(target, () => (CaretRange?)new CaretRange(10, 10), r => writes++,
+                () => true, 6, 40, ms => { });
+            Check("loop skips write when caret matches", used == 0 && writes == 0, used + "/" + writes);
+
+            // WM_SETTEXT moved the caret to 0: one write puts it back, the next read confirms it.
+            CaretRange field = new CaretRange(0, 0);
+            int sleeps = 0;
+            used = CaretRestoreLoop.Run(target, () => (CaretRange?)field, r => field = r, () => true, 6, 40, ms => sleeps++);
+            Check("loop restores caret once, waits before confirming", used == 1 && field.Start == 10 && sleeps == 1, used + "/" + field.Start + "/" + sleeps);
+
+            // The application resets the caret after the first writes (as after a layout change):
+            // the loop keeps going until the selection sticks.
+            CaretRange volatileField = new CaretRange(0, 0);
+            int resetsLeft = 2;
+            used = CaretRestoreLoop.Run(target,
+                () => (CaretRange?)volatileField,
+                r => { volatileField = resetsLeft-- > 0 ? new CaretRange(1, 1) : r; },
+                () => true, 6, 40, ms => { });
+            Check("loop retries until caret sticks", used == 3 && volatileField.Start == 10, used + "/" + volatileField.Start);
+
+            // A provider that never reports the target: the attempts run out, no endless loop.
+            used = CaretRestoreLoop.Run(target, () => (CaretRange?)new CaretRange(1, 1), r => { }, () => true, 4, 40, ms => { });
+            Check("loop stops after attempts", used == 4, used.ToString());
+
+            // The user typed while the caret was being restored: stop at once, do not fight the text.
+            writes = 0;
+            used = CaretRestoreLoop.Run(target, () => (CaretRange?)new CaretRange(0, 0), r => writes++, () => false, 6, 40, ms => { });
+            Check("loop stops when field is no longer ours", used == 0 && writes == 0, used + "/" + writes);
+
+            // A provider that throws on read or write must not escape the loop.
+            used = CaretRestoreLoop.Run(target, () => { throw new InvalidOperationException(); }, r => { throw new InvalidOperationException(); },
+                () => true, 3, 40, ms => { });
+            Check("loop survives provider errors", used == 3, used.ToString());
         }
 
         private static void SettingsTests()

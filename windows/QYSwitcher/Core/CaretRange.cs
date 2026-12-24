@@ -25,6 +25,20 @@ namespace QYSwitcher.Core
             return new CaretRange(start, end);
         }
 
+        /// <summary>The same offsets in order: a provider may report an endpoint before the other one.</summary>
+        public static CaretRange Normalize(CaretRange range)
+        {
+            return range.End < range.Start ? new CaretRange(range.End, range.Start) : range;
+        }
+
+        /// <summary>True when both describe the same selection, wherever the endpoints came from.</summary>
+        public bool SameAs(CaretRange other)
+        {
+            CaretRange a = Normalize(this);
+            CaretRange b = Normalize(other);
+            return a.Start == b.Start && a.End == b.End;
+        }
+
         private static int ClampValue(int value, int length)
         {
             if (value < 0) return 0;
