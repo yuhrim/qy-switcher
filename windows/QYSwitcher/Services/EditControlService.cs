@@ -54,13 +54,37 @@ namespace QYSwitcher.Services
             if (NativeMethods.GetForegroundWindow() != foregroundHwnd || FindFocusedEdit(foregroundHwnd) != edit) return false;
             if (!string.Equals(ReadText(edit), text, StringComparison.Ordinal)) return false;
 
+            // WM_SETTEXT drops the caret to the start of the text: read the selection first and put it back
+            // afterwards, so the cursor stays where the user left it.
+            int selStart;
+            int selEnd;
+            ReadSelection(edit, out selStart, out selEnd);
+
             returned = NativeMethods.SendMessageTimeout(edit, NativeMethods.WM_SETTEXT, IntPtr.Zero,
                 converted.Text, NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
             if (returned == IntPtr.Zero) return false;
 
+            CaretRange caret = CaretRange.Clamp(selStart, selEnd, converted.Text.Length);
+            NativeMethods.SendMessageTimeout(edit, NativeMethods.EM_SETSEL, new IntPtr(caret.Start),
+                new IntPtr(caret.End), NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out ignored);
+
             WholeTextConverter.Remember(key, text, converted);
             language = converted.Language;
             return true;
+        }
+
+        /// <summary>Selection offsets of the edit; both stay 0 when the control did not answer.</summary>
+        private static void ReadSelection(IntPtr edit, out int start, out int end)
+        {
+            start = 0;
+            end = 0;
+            IntPtr result;
+            if (NativeMethods.SendMessageTimeout(edit, NativeMethods.EM_GETSEL, IntPtr.Zero, IntPtr.Zero,
+                    NativeMethods.SMTO_ABORTIFHUNG, TimeoutMs, out result) == IntPtr.Zero) return;
+            // lResult packs the start offset in the low word and the end offset in the high word.
+            long packed = result.ToInt64();
+            start = (int)(packed & 0xFFFF);
+            end = (int)((packed >> 16) & 0xFFFF);
         }
 
         /// <summary>The edit's text, or null when it did not answer or is too long.</summary>

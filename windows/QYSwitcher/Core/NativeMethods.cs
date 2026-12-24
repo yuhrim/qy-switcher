@@ -166,6 +166,8 @@ namespace QYSwitcher.Core
         [DllImport("user32.dll")]
         public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 
+        public const uint EM_GETSEL = 0x00B0;
+        public const uint EM_SETSEL = 0x00B1;
         public const uint WM_SETTEXT = 0x000C;
         public const uint WM_GETTEXT = 0x000D;
         public const uint WM_GETTEXTLENGTH = 0x000E;

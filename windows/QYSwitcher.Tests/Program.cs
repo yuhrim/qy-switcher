@@ -18,6 +18,7 @@ namespace QYSwitcher.Tests
             TextTrackerTests();
             RestoreTests();
             WholeTextTests();
+            CaretRangeTests();
             SettingsTests();
             ModifierKeysTests();
 
@@ -293,6 +294,27 @@ namespace QYSwitcher.Tests
             WholeTextConverter.Forget(fieldA, "hello ghbdtn!");
             ConversionResult forgotten = WholeTextConverter.Convert(fieldA, mixed.Text);
             Check("forget drops replaced text", forgotten.Text == "руддщ привет", forgotten.Text);
+        }
+
+        private static void CaretRangeTests()
+        {
+            CaretRange c = CaretRange.Clamp(4, 4, 10);
+            Check("caret kept at same offset", c.Start == 4 && c.End == 4, c.Start + ":" + c.End);
+
+            c = CaretRange.Clamp(5, 8, 20);
+            Check("selection kept", c.Start == 5 && c.End == 8, c.Start + ":" + c.End);
+
+            c = CaretRange.Clamp(30, 30, 10);
+            Check("offset past end goes to end", c.Start == 10 && c.End == 10, c.Start + ":" + c.End);
+
+            c = CaretRange.Clamp(-3, 2, 10);
+            Check("negative offset goes to start", c.Start == 0 && c.End == 2, c.Start + ":" + c.End);
+
+            c = CaretRange.Clamp(7, 2, 10);
+            Check("end before start collapses", c.Start == 7 && c.End == 7, c.Start + ":" + c.End);
+
+            c = CaretRange.Clamp(3, 4, 0);
+            Check("empty text clamps to zero", c.Start == 0 && c.End == 0, c.Start + ":" + c.End);
         }
 
         private static void SettingsTests()

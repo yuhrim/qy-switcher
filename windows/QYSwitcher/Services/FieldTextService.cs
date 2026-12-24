@@ -29,6 +29,7 @@ namespace QYSwitcher.Services
             AutomationElement focused = null;
             ValuePattern valuePattern = null;
             TextPattern textPattern = null;
+            TextPattern caretPattern = null;
             string key;
             try
             {
@@ -47,6 +48,10 @@ namespace QYSwitcher.Services
                 {
                     valuePattern = (ValuePattern)pattern;
                     if (valuePattern.Current.IsReadOnly) return true;
+
+                    object caretObject;
+                    if (focused.TryGetCurrentPattern(TextPattern.Pattern, out caretObject))
+                        caretPattern = (TextPattern)caretObject;
                 }
                 else if (focused.TryGetCurrentPattern(TextPattern.Pattern, out pattern))
                 {
@@ -78,6 +83,10 @@ namespace QYSwitcher.Services
 
                 if (value.Length > MaxTextLength) return false;
 
+                // Setting a value usually moves the caret (browser inputs to the end): remember the selection.
+                CaretRange valueSelection = new CaretRange(0, 0);
+                bool hasValueSelection = caretPattern != null && TryReadSelection(caretPattern, out valueSelection);
+
                 ConversionResult converted = WholeTextConverter.Convert(key, value);
                 if (!converted.Changed)
                 {
@@ -98,6 +107,8 @@ namespace QYSwitcher.Services
                 {
                     return true;
                 }
+
+                if (hasValueSelection) RestoreSelection(caretPattern, valueSelection, converted.Text.Length);
 
                 WholeTextConverter.Remember(key, value, converted);
                 language = converted.Language;
@@ -138,6 +149,9 @@ namespace QYSwitcher.Services
                 return true;
             }
 
+            CaretRange selection;
+            bool hasSelection = TryReadSelection(textPattern, out selection);
+
             // The control has no writable value, so select its whole text and type over the selection.
             try
             {
@@ -157,9 +171,51 @@ namespace QYSwitcher.Services
                 return false;
             }
 
+            if (hasSelection) RestoreSelection(textPattern, selection, textResult.Text.Length);
+
             WholeTextConverter.Remember(key, text, textResult);
             language = textResult.Language;
             return true;
+        }
+
+        /// <summary>The current selection's offsets inside the document; false when the provider cannot tell.</summary>
+        private static bool TryReadSelection(TextPattern textPattern, out CaretRange selection)
+        {
+            selection = new CaretRange(0, 0);
+            try
+            {
+                TextPatternRange document = textPattern.DocumentRange;
+                TextPatternRange[] current = textPattern.GetSelection();
+                if (current == null || current.Length == 0) return false;
+                int start = current[0].CompareEndpoints(TextPatternRangeEndpoint.Start, document, TextPatternRangeEndpoint.Start);
+                int end = current[0].CompareEndpoints(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
+                selection = new CaretRange(start, end);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Puts the selection (caret) back at the same offsets of the replacement text.</summary>
+        private static void RestoreSelection(TextPattern textPattern, CaretRange selection, int textLength)
+        {
+            try
+            {
+                CaretRange clamped = CaretRange.Clamp(selection.Start, selection.End, textLength);
+                TextPatternRange caret = textPattern.DocumentRange.Clone();
+                caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+                if (clamped.Start > 0)
+                    caret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, clamped.Start);
+                if (clamped.End > clamped.Start)
+                    caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, clamped.End - clamped.Start);
+                caret.Select();
+            }
+            catch (Exception)
+            {
+                // A provider that does not support selection changes leaves the caret where it put it.
+            }
         }
 
         /// <summary>
